@@ -72,6 +72,7 @@ One program: `asciier FILE` views video, audio and stills as ASCII art in the ki
 - 2026-11-17: format walks validate signatures before measuring headers; PNG profiles are capped at 1 MiB, including embedded icon PNGs; WebP metadata must fit the file; AVIF measures its primary item's associated dimensions across every association box, including compatible major brands (`src/picture.rs`).
 - 2026-11-17: EXR data windows obey the pixel limit; the built-in still decoder refuses a decoded block over 2,863,311,520 bytes across its channels. Four FLOAT channels within the pixel limit fit; more channels can be refused. Approved limit (`picture::exr_measured`).
 - 2026-11-17: every MPRIS call uses the state left by preceding calls; SetPosition and Previous remain absolute through the asynchronous seek queue (`Viewer::serve_mpris`; `tests/mpris.rs` batch tests).
+- 2026-12-04: camera raws show the largest baseline or progressive JPEG they embed, upright by IFD0's orientation; sensor data is not demosaiced. It applies to a TIFF whose IFD0 is reduced-resolution or old-style JPEG (CR2, ARW, DNG); a TIFF whose IFD0 is a full picture stays the TIFF decoder's. The folder listing takes `cr2`, `arw`, `dng` (`picture::raw_preview`).
 
 ## Open questions
 
@@ -113,3 +114,4 @@ One program: `asciier FILE` views video, audio and stills as ASCII art in the ki
 - 2026-11-25: extended the README demo with a GitHub Dark playback and render session. The captured crop is 21:9, 80 columns, and the exported 1920×824 PNG matches a separate render of source frame 151 at 6.291667 s byte for byte (release assets `asciier-render.mp4` and `orbit-frame.png`).
 - 2026-11-25: the revised demo selects GitHub Dark, shrinks a centered 1:1 crop from 360 to 279 px a side, then selects Gruvbox Dark. The 1920×1920 PNG matches an independent render of frame 151 (release assets, README demo).
 - 2026-11-25: Rust 1.88.0 built the locked project and all test targets on Arch Linux x86_64. The README lists native build packages checked in the Debian 13, Ubuntu 26.04 and Fedora 44 package indexes. Builds on those three distributions are unverified.
+- 2026-12-04: six real camera files, 3 CR2 and 3 ARW kept outside the repository, converted before and after the raw change. Before: no output (the TIFF decoder refuses old-style JPEG; FFmpeg's TIFF decoder failed). After: CR2 4272×2848 and ARW 4608×3072 embedded JPEGs, two CR2 turned portrait by IFD0, 0.15–0.24 s each in a release build. No real DNG was tried; synthetic CR2, ARW and DNG layouts are unit-tested.

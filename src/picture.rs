@@ -11,7 +11,7 @@ use image::{
 };
 use resvg::{tiny_skia, usvg};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -753,15 +753,183 @@ fn exr_measured(path: &Path) -> std::result::Result<(), Not> {
     }
 }
 
-/// The decoder of the raster still at `path`, its header read: the format by content, within `MAX_PIXELS`, no animation; in Pillow's order (Image.open, then lib/ascii_image.py:61): the file read to its first frame, then its size, then its frames; a GIF measured by its blocks before the decoder reads it, whose refusals Pillow does not share; an EXR by its data windows and blocks too, once the decoder has read its headers.
-fn header(path: &Path) -> std::result::Result<impl ImageDecoder, Not> {
+/// TIFF directories a camera raw's walk reads at most: a camera file holds a handful.
+const MAX_DIRECTORIES: usize = 64;
+
+/// A camera raw's picture by its TIFF directories (CR2, ARW, DNG), nothing decoded: where IFD0 is no picture the TIFF decoder gives whole, reduced-resolution (NewSubFileType bit 0) or old-style JPEG (compression 6), the largest baseline or progressive JPEG held whole by a directory of the IFD chain or of their SubIFDs, by JPEGInterchangeFormat or by a JPEG-compressed single strip: its bytes and IFD0's orientation. `None` for another TIFF and for a raw without such a JPEG, both the TIFF decoder's; a directory that cannot be read ends its branch of the walk.
+fn raw_preview(file: &mut (impl Read + Seek)) -> Option<(Vec<u8>, Option<Orientation>)> {
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    file.rewind().ok()?;
+    let mut head = [0; 8]; // the byte order, 42, IFD0's place
+    file.read_exact(&mut head).ok()?;
+    let big = match &head[..4] {
+        b"II*\0" => false,
+        b"MM\0*" => true,
+        _ => return None,
+    };
+    let half = |b: &[u8]| match big {
+        true => u16::from_be_bytes([b[0], b[1]]),
+        false => u16::from_le_bytes([b[0], b[1]]),
+    };
+    let word = |b: &[u8]| match big {
+        true => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+        false => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+    };
+    // an entry's one SHORT, LONG or IFD value, held in the entry
+    let one = |entry: &[u8]| match (half(&entry[2..]), word(&entry[4..])) {
+        (3, 1) => Some(u32::from(half(&entry[8..]))),
+        (4 | 13, 1) => Some(word(&entry[8..])),
+        _ => None,
+    };
+    let (mut todo, mut seen, mut jpegs, mut orientation) =
+        (vec![word(&head[4..])], Vec::new(), Vec::new(), None);
+    while let Some(at) = todo.pop() {
+        if seen.len() == MAX_DIRECTORIES {
+            break;
+        }
+        if at == 0 || seen.contains(&at) {
+            continue;
+        }
+        seen.push(at);
+        let Some(entries) = directory(file, at, end, half) else {
+            continue;
+        };
+        let (fields, next) = entries.split_at(entries.len() - 4);
+        todo.push(word(next));
+        let entry = |tag: u16| {
+            fields
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .find(|e| half(&e[..]) == tag)
+        };
+        let value = |tag: u16| entry(tag).and_then(|e| one(e));
+        let compression = value(259);
+        if seen.len() == 1 {
+            let reduced = value(254).is_some_and(|kind| kind & 1 == 1);
+            if !reduced && compression != Some(6) {
+                return None;
+            }
+            orientation = value(274)
+                .and_then(|turn| u8::try_from(turn).ok())
+                .and_then(Orientation::from_exif);
+        }
+        if let (Some(at), Some(length)) = (value(513), value(514)) {
+            jpegs.push((at, length));
+        }
+        if matches!(compression, Some(6 | 7))
+            && let (Some(at), Some(length)) = (value(273), value(279))
+        {
+            jpegs.push((at, length));
+        }
+        if let Some(subs) = entry(330) {
+            match (half(&subs[2..]), word(&subs[4..])) {
+                (4 | 13, 1) => todo.push(word(&subs[8..])),
+                (4 | 13, count) => {
+                    let mut places = vec![0; 4 * count.min(MAX_DIRECTORIES as u32) as usize];
+                    let list = file.seek(SeekFrom::Start(word(&subs[8..]).into()));
+                    if list.is_ok() && file.read_exact(&mut places).is_ok() {
+                        todo.extend(places.as_chunks::<4>().0.iter().map(|b| word(b)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut best: Option<(u64, u64, u64)> = None; // its px, place, length
+    for (at, length) in jpegs {
+        let (at, length) = (u64::from(at), u64::from(length));
+        if at + length <= end
+            && let Some(px) = jpeg_px(file, at, length)
+            && best.is_none_or(|(most, ..)| px > most)
+        {
+            best = Some((px, at, length));
+        }
+    }
+    let (_, at, length) = best?;
+    let mut jpeg = vec![0; length as usize];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut jpeg).ok()?;
+    Some((jpeg, orientation))
+}
+
+/// The TIFF directory at `at`: its entries, 12 bytes each, then the next one's place; `None` past the file's `end`.
+fn directory(
+    file: &mut (impl Read + Seek),
+    at: u32,
+    end: u64,
+    half: impl Fn(&[u8]) -> u16,
+) -> Option<Vec<u8>> {
+    let mut count = [0; 2];
+    file.seek(SeekFrom::Start(at.into())).ok()?;
+    file.read_exact(&mut count).ok()?;
+    let length = 12 * usize::from(half(&count)) + 4;
+    if u64::from(at) + 2 + length as u64 > end {
+        return None;
+    }
+    let mut entries = vec![0; length];
+    file.read_exact(&mut entries).ok()?;
+    Some(entries)
+}
+
+/// The px of a baseline or progressive JPEG from `at`, `length` bytes, by its frame header, nothing decoded; `None` for another JPEG process (a raw's lossless sensor data), an empty frame or no JPEG.
+fn jpeg_px(file: &mut (impl Read + Seek), at: u64, length: u64) -> Option<u64> {
+    file.seek(SeekFrom::Start(at)).ok()?;
+    let mut segment = [0; 9]; // a marker, its length; a frame header's precision, height, width
+    file.read_exact(&mut segment[..2]).ok()?;
+    if segment[..2] != [0xFF, 0xD8] {
+        return None;
+    }
+    loop {
+        file.read_exact(&mut segment[..4]).ok()?;
+        let size = u16::from_be_bytes([segment[2], segment[3]]);
+        match segment {
+            [0xFF, 0xC0..=0xC2, ..] => {
+                file.read_exact(&mut segment[4..]).ok()?;
+                let side = |i: usize| u64::from(u16::from_be_bytes([segment[i], segment[i + 1]]));
+                let px = side(5) * side(7);
+                return (px > 0 && file.stream_position().ok()? <= at + length).then_some(px);
+            }
+            [
+                0xFF,
+                0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xD9 | 0xDA,
+                ..,
+            ] => return None,
+            [0xFF, ..] if size >= 2 => file.seek_relative(i64::from(size) - 2).ok()?,
+            _ => return None,
+        }
+        if file.stream_position().ok()? >= at + length {
+            return None;
+        }
+    }
+}
+
+/// The decoder of the raster still at `path`, its header read, and the orientation IFD0 gives a camera raw's JPEG: the format by content, within `MAX_PIXELS`, no animation; in Pillow's order (Image.open, then lib/ascii_image.py:61): the file read to its first frame, then its size, then its frames; a GIF measured by its blocks before the decoder reads it, whose refusals Pillow does not share; an EXR by its data windows and blocks too, once the decoder has read its headers; a camera raw, a TIFF by content, by the JPEG it holds (`raw_preview`).
+fn header(path: &Path) -> std::result::Result<(Box<dyn ImageDecoder>, Option<Orientation>), Not> {
     let mut reader = ImageReader::open(path)
         .and_then(ImageReader::with_guessed_format)
         .map_err(|_| Not::Image)?;
     reader.no_limits(); // MAX_PIXELS is the limit
     let format = reader.format();
     let frames = frames(path, format)?;
-    let decoder = reader.into_decoder().map_err(|_| Not::Image)?;
+    let raw = match format {
+        Some(ImageFormat::Tiff) => raw_preview(&mut BufReader::new(File::open(path)?)),
+        _ => None,
+    };
+    let (decoder, orientation): (Box<dyn ImageDecoder>, _) = match raw {
+        Some((jpeg, orientation)) => {
+            let mut jpeg = ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg);
+            jpeg.no_limits();
+            (
+                Box::new(jpeg.into_decoder().map_err(|_| Not::Image)?),
+                orientation,
+            )
+        }
+        None => (
+            Box::new(reader.into_decoder().map_err(|_| Not::Image)?),
+            None,
+        ),
+    };
     if too_large(decoder.dimensions()) {
         return Err(Not::TooLarge);
     }
@@ -769,15 +937,17 @@ fn header(path: &Path) -> std::result::Result<impl ImageDecoder, Not> {
         exr_measured(path)?;
     }
     match frames {
-        1 => Ok(decoder),
+        1 => Ok((decoder, orientation)),
         _ => Err(Not::Animation),
     }
 }
 
-/// The raster still at `path` as its decoder gives it, upright by its EXIF orientation.
+/// The raster still at `path` as its decoder gives it, upright by its EXIF orientation, a camera raw's by IFD0's.
 fn upright(path: &Path) -> std::result::Result<DynamicImage, Not> {
-    let mut decoder = header(path)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let (mut decoder, raw) = header(path)?;
+    let orientation = raw
+        .or_else(|| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| Not::Image)?;
     image.apply_orientation(orientation);
     Ok(image)
@@ -838,12 +1008,12 @@ pub fn is_svg(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
 }
 
-/// Whether the folder listing takes `path` by its extension (the built-in decoders' extensions and `svg`).
+/// Whether the folder listing takes `path` by its extension (the built-in decoders' extensions, camera raws' and `svg`).
 pub fn listed(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "jpg", "jpeg", "jpe", "jfif", "mpo", "png", "apng", "gif", "webp", "bmp", "dib", "tif",
         "tiff", "ico", "cur", "tga", "icb", "vda", "vst", "qoi", "pbm", "pgm", "ppm", "pnm", "pfm",
-        "dds", "hdr", "exr", "avif", "svg",
+        "dds", "hdr", "exr", "avif", "svg", "cr2", "arw", "dng",
     ];
     path.extension()
         .is_some_and(|e| EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)))
@@ -2654,9 +2824,206 @@ mod tests {
         assert!(identifies(&dir.0.join("any.svg"))); // by its suffix, unread
     }
 
+    /// A field's value in `raw_tiff`: a number, blob i's place or length, or directory i's place.
+    #[derive(Clone, Copy)]
+    enum V {
+        N(u32),
+        At(usize),
+        Len(usize),
+        Ifd(usize),
+    }
+
+    /// A TIFF directory entry: its tag, type SHORT or LONG, values.
+    type Entry<'a> = (u16, u16, &'a [V]);
+
+    /// A TIFF, big- or little-endian: its directories, each its entries (tag, type SHORT or LONG, values) and the directory it chains to, in order after the header, then value lists over 4 bytes, then the blobs; directory 0 is IFD0.
+    fn raw_tiff(big: bool, dirs: &[(&[Entry], Option<usize>)], blobs: &[&[u8]]) -> Vec<u8> {
+        let width = |kind: u16| if kind == 3 { 2 } else { 4 };
+        let mut at = 8;
+        let mut dir_at = Vec::new();
+        for (entries, _) in dirs {
+            dir_at.push(at);
+            at += 2 + 12 * entries.len() + 4;
+        }
+        let mut lists = Vec::new();
+        for (tag, kind, values) in dirs.iter().flat_map(|(entries, _)| entries.iter()) {
+            if width(*kind) * values.len() > 4 {
+                lists.push((*tag, at));
+                at += width(*kind) * values.len();
+            }
+        }
+        let mut blob_at = Vec::new();
+        for blob in blobs {
+            blob_at.push(at);
+            at += blob.len();
+        }
+        let number = |value: &V| match *value {
+            V::N(n) => n,
+            V::At(i) => blob_at[i] as u32,
+            V::Len(i) => blobs[i].len() as u32,
+            V::Ifd(i) => dir_at[i] as u32,
+        };
+        let put = |out: &mut Vec<u8>, kind: u16, n: u32| match (kind, big) {
+            (3, true) => out.extend((n as u16).to_be_bytes()),
+            (3, false) => out.extend((n as u16).to_le_bytes()),
+            (_, true) => out.extend(n.to_be_bytes()),
+            (_, false) => out.extend(n.to_le_bytes()),
+        };
+        let mut out = if big {
+            b"MM\0*".to_vec()
+        } else {
+            b"II*\0".to_vec()
+        };
+        put(&mut out, 4, 8);
+        let (mut list, mut tail) = (lists.iter(), Vec::new());
+        for (entries, next) in dirs {
+            put(&mut out, 3, entries.len() as u32);
+            for (tag, kind, values) in *entries {
+                put(&mut out, 3, u32::from(*tag));
+                put(&mut out, 3, u32::from(*kind));
+                put(&mut out, 4, values.len() as u32);
+                if width(*kind) * values.len() > 4 {
+                    put(&mut out, 4, list.next().unwrap().1 as u32);
+                    values.iter().for_each(|v| put(&mut tail, *kind, number(v)));
+                } else {
+                    let start = out.len();
+                    values.iter().for_each(|v| put(&mut out, *kind, number(v)));
+                    out.resize(start + 4, 0);
+                }
+            }
+            put(&mut out, 4, next.map_or(0, |i| dir_at[i] as u32));
+        }
+        out.extend(tail);
+        blobs.iter().for_each(|blob| out.extend(*blob));
+        out
+    }
+
+    /// A lossless JPEG's start (SOF3, 256 x 128): how CR2 and DNG hold the sensor's data.
+    const LOSSLESS: &[u8] = b"\xff\xd8\xff\xc3\x00\x0b\x08\x00\x80\x01\x00\x01\x01\x11\x00\xff\xd9";
+
+    #[test]
+    fn a_camera_raw_shows_its_largest_embedded_baseline_jpeg() {
+        // CR2, ARW, DNG: TIFF whose IFD0 is an old-style JPEG or a reduced-resolution picture and whose sensor data no decoder here takes; the largest baseline JPEG they hold is the picture, upright by IFD0
+        use V::*;
+        let dir = Dir::new("raw");
+        let jpeg_of = |w, h| encoded(&opaque(&formula(w, h)).into(), ImageFormat::Jpeg);
+        let (full, preview, thumb) = (jpeg_of(32, 16), jpeg_of(16, 8), jpeg_of(8, 4));
+        let decoded = image::load_from_memory(&full).unwrap();
+        let shown = |name: &str, data: Vec<u8>| rgb(&still(&dir.file(name, data)).pic).clone();
+        // CR2: IFD0 the full JPEG (old-style), IFD1 a thumbnail, IFD3 the sensor's lossless JPEG; turned by IFD0 (8: 270 degrees clockwise)
+        let ifd0: &[Entry] = &[
+            (256, 3, &[N(32)]),
+            (257, 3, &[N(16)]),
+            (259, 3, &[N(6)]),
+            (273, 4, &[At(0)]),
+            (274, 3, &[N(8)]),
+            (279, 4, &[Len(0)]),
+        ];
+        let ifd1: &[Entry] = &[(513, 4, &[At(1)]), (514, 4, &[Len(1)])];
+        let sensor: &[Entry] = &[(259, 3, &[N(6)]), (273, 4, &[At(2)]), (279, 4, &[Len(2)])];
+        let cr2 = raw_tiff(
+            false,
+            &[(ifd0, Some(1)), (ifd1, Some(2)), (sensor, None)],
+            &[&full, &thumb, LOSSLESS],
+        );
+        assert_eq!(shown("a.cr2", cr2), decoded.rotate270().into_rgb8());
+        // ARW: IFD0 reduced with a preview, a SubIFD of sensor data, a thumbnail, then the full JPEG in a directory chained to itself
+        let ifd0: &[Entry] = &[
+            (254, 4, &[N(1)]),
+            (259, 3, &[N(6)]),
+            (274, 3, &[N(1)]),
+            (330, 4, &[Ifd(1)]),
+            (513, 4, &[At(0)]),
+            (514, 4, &[Len(0)]),
+        ];
+        let sensor: &[Entry] = &[
+            (254, 4, &[N(0)]),
+            (259, 3, &[N(32767)]),
+            (273, 4, &[At(2)]),
+            (279, 4, &[Len(2)]),
+        ];
+        let small: &[Entry] = &[(254, 4, &[N(1)]), (513, 4, &[At(1)]), (514, 4, &[Len(1)])];
+        let large: &[Entry] = &[
+            (254, 4, &[N(1)]),
+            (259, 3, &[N(7)]),
+            (513, 4, &[At(3)]),
+            (514, 4, &[Len(3)]),
+        ];
+        let arw = raw_tiff(
+            false,
+            &[
+                (ifd0, Some(2)),
+                (sensor, None),
+                (small, Some(3)),
+                (large, Some(3)),
+            ],
+            &[&preview, &thumb, &[7; 64], &full],
+        );
+        assert_eq!(shown("a.arw", arw), decoded.to_rgb8());
+        // DNG, big-endian: IFD0 a reduced RGB picture the TIFF decoder takes, SubIFDs the sensor's lossless JPEG and the full JPEG
+        let dng = |reduced: u32| {
+            let ifd0: &[Entry] = &[
+                (254, 4, &[N(reduced)]),
+                (256, 3, &[N(4)]),
+                (257, 3, &[N(2)]),
+                (258, 3, &[N(8), N(8), N(8)]),
+                (259, 3, &[N(1)]),
+                (262, 3, &[N(2)]),
+                (273, 4, &[At(0)]),
+                (277, 3, &[N(3)]),
+                (278, 3, &[N(2)]),
+                (279, 4, &[Len(0)]),
+                (330, 4, &[Ifd(1), Ifd(2)]),
+            ];
+            let sensor: &[Entry] = &[
+                (254, 4, &[N(0)]),
+                (259, 3, &[N(7)]),
+                (273, 4, &[At(1)]),
+                (279, 4, &[Len(1)]),
+            ];
+            let large: &[Entry] = &[
+                (254, 4, &[N(1)]),
+                (259, 3, &[N(7)]),
+                (273, 4, &[At(2)]),
+                (279, 4, &[Len(2)]),
+            ];
+            raw_tiff(
+                true,
+                &[(ifd0, None), (sensor, None), (large, None)],
+                &[&[90; 24], LOSSLESS, &full],
+            )
+        };
+        assert_eq!(shown("a.dng", dng(1)), decoded.to_rgb8());
+        // IFD0 a full picture: a TIFF as before, whatever it embeds
+        assert_eq!(
+            shown("b.dng", dng(0)),
+            RgbImage::from_pixel(4, 2, image::Rgb([90; 3]))
+        );
+    }
+
+    #[test]
+    fn a_camera_raw_without_a_baseline_jpeg_is_no_image_and_one_too_large_says_so() {
+        use V::*;
+        let dir = Dir::new("raw_not");
+        let cr2 = |strip: &[u8]| {
+            let ifd0: &[Entry] = &[(259, 3, &[N(6)]), (273, 4, &[At(0)]), (279, 4, &[Len(0)])];
+            raw_tiff(false, &[(ifd0, None)], &[strip])
+        };
+        let sensor = dir.file("sensor.cr2", cr2(LOSSLESS));
+        assert_eq!(kind(&sensor), "no image");
+        assert!(!identifies(&sensor));
+        // a baseline JPEG declaring 65535 x 65535 px: measured before it is decoded
+        let mut huge = encoded(&opaque(&formula(8, 8)).into(), ImageFormat::Jpeg);
+        let sof = huge.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        huge[sof + 5..sof + 9].copy_from_slice(&[0xFF; 4]);
+        let big = dir.file("big.cr2", cr2(&huge));
+        assert_eq!(kind(&big), "too large");
+        assert!(identifies(&big));
+    }
+
     #[test]
     fn listed_by_extension() {
-        let known = "jpg jpeg jpe jfif mpo png apng gif webp bmp dib tif tiff ico cur tga icb vda vst qoi pbm pgm ppm pnm pfm dds hdr exr avif svg";
+        let known = "jpg jpeg jpe jfif mpo png apng gif webp bmp dib tif tiff ico cur tga icb vda vst qoi pbm pgm ppm pnm pfm dds hdr exr avif svg cr2 arw dng";
         for extension in known.split(' ') {
             assert!(listed(Path::new(&format!("a.{extension}"))), "{extension}");
             assert!(
