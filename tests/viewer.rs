@@ -918,7 +918,7 @@ fn the_keys_are_cut_to_the_window() {
         .lines()
         .find(|line| line.starts_with("h l Left Right"))
         .unwrap();
-    assert_eq!(row.chars().count(), 95);
+    assert_eq!(row.chars().count(), 110);
     let cut = |text: &str, cols: u16| text.chars().take(cols as usize - 1).collect::<String>();
     // in 30 columns 29 of the hint's 33 characters
     let hint = cut("j k scroll   any other key closes", 30);

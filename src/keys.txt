@@ -3,7 +3,7 @@ key                     a  video                              still image
 q Q                     a  quit                               same
 F1                      a  these keys (video pauses)          same
 space p                 a  pause, play; stopped: from 0 s     -
-h l Left Right          a  seek -5 s, +5 s                    previous, next image; zoomed: pan
+h l Left Right          a  seek -5 s, +5 s                    previous, next image; wider than the window: pan
 j k Down Up             a  seek -60 s, +60 s                  turn left, right; zoomed: pan
 Shift+Left Shift+Right  a  seek -1 s, +1 s                    zoomed: pan, a sixteenth
 Shift+Down Shift+Up     a  seek -5 s, +5 s                    zoomed: pan, a sixteenth

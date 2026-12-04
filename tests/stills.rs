@@ -1143,6 +1143,44 @@ fn an_axis_the_picture_does_not_fill_shows_whole_and_does_not_pan() {
 }
 
 #[test]
+fn zoomed_with_the_whole_width_shown_h_and_l_step() {
+    // owner 2026-12-04, changing row Z4: 200 x 1000 in 400 x 600 px fits at 60 %; at 85 % all 170 px across show and 707 of 1000 down: `j` pans down, held at the bottom, `L` changes nothing, `l` and `h` step to the next and previous image as at the fit
+    let sandbox = kitty_sandbox();
+    let pics = sandbox.folder("pics");
+    let tall = save(&coded(200, 1000), &pics.join("a.png"));
+    save(&coded(200, 1000), &pics.join("b.png"));
+    let window = Size {
+        rows: 30,
+        cols: 40,
+        xpx: 400,
+        ypx: 600,
+    };
+    let mut tty = kitty_view(&sandbox, &tall, window);
+    placed(&tty, 0);
+    let at = says(&mut tty, b"+", "zoom 85%");
+    let zoomed = placed(&tty, at);
+    assert_eq!(zoomed.size(), (170, 600));
+    assert!(
+        near(zoomed.spot(0, 0), (0.0, 146.4)),
+        "{:?}",
+        zoomed.spot(0, 0)
+    );
+    let at = tty.send(b"j");
+    let panned = placed(&tty, at);
+    assert!(
+        near(panned.spot(0, 0), (0.0, 292.8)),
+        "{:?}",
+        panned.spot(0, 0)
+    );
+    let at = tty.send(b"L");
+    assert!(placed(&tty, at).rgb == panned.rgb, "L moved it");
+    says(&mut tty, b"l", "b.png  2/2");
+    says(&mut tty, b"+", "zoom 85%");
+    says(&mut tty, b"h", "a.png  1/2");
+    quit(&mut tty);
+}
+
+#[test]
 fn backspace_goes_back_to_the_fit_and_the_middle() {
     // row Z5: bin/ascii-viewer:2249 at tag python-final (tests/test_viewer.py:1102): Backspace, 0x7f or 0x08, zooms out to `fit` with the view centred again: zoomed in after it, the view is the picture's middle
     let sandbox = kitty_sandbox();

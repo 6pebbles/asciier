@@ -73,6 +73,7 @@ One program: `asciier FILE` views video, audio and stills as ASCII art in the ki
 - 2026-11-17: EXR data windows obey the pixel limit; the built-in still decoder refuses a decoded block over 2,863,311,520 bytes across its channels. Four FLOAT channels within the pixel limit fit; more channels can be refused. Approved limit (`picture::exr_measured`).
 - 2026-11-17: every MPRIS call uses the state left by preceding calls; SetPosition and Previous remain absolute through the asynchronous seek queue (`Viewer::serve_mpris`; `tests/mpris.rs` batch tests).
 - 2026-12-04: camera raws show the largest baseline or progressive JPEG they embed, upright by IFD0's orientation; sensor data is not demosaiced. It applies to a TIFF whose IFD0 is reduced-resolution or old-style JPEG (CR2, ARW, DNG); a TIFF whose IFD0 is a full picture stays the TIFF decoder's. The folder listing takes `cr2`, `arw`, `dng` (`picture::raw_preview`).
+- 2026-12-04: owner: a zoomed still whose view holds the image's whole width steps with `h`, `l` and the arrows, as at the fit; they pan only an image wider than the window. Before, they panned in place and changed nothing (row Z4 of python-final) (`Still::whole_width`).
 
 ## Open questions
 

@@ -200,6 +200,12 @@ impl Gallery {
         [cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0]
     }
 
+    /// Whether the view at the zoom in force holds the image's whole width: then `h` and `l` step, as at the fit.
+    fn whole_width(&self, ui: &Ui) -> bool {
+        let [left, _, right, _] = self.view(ui, self.steps(ui));
+        right - left >= self.extent().0
+    }
+
     /// Keep the view's centre as it is shown, inside the image.
     fn settle_view(&mut self, ui: &Ui) {
         let ([left, top, right, bottom], (w, h)) = (self.view(ui, self.steps(ui)), self.extent());
@@ -613,11 +619,11 @@ impl Gallery {
             b"+" | b"=" => self.zoom_by(1, ui),
             b"-" => self.zoom_by(-1, ui),
             b"\x7f" | b"\x08" => self.zoom_by(-self.steps(ui), ui),
+            _ if step.is_some() && self.whole_width(ui) => self.step(step.expect("checked"), ui),
             _ if zoomed && pan.is_some() => {
                 let (dx, dy) = pan.expect("checked");
                 self.pan_by(dx, dy, ui);
             }
-            _ if step.is_some() => self.step(step.expect("checked"), ui),
             b"k" | b"\x1b[A" | b"j" | b"\x1b[B" => {
                 self.rotation = (self.rotation
                     + if matches!(key, b"k" | b"\x1b[A") {
