@@ -1,5 +1,5 @@
 pkgname=asciier
-pkgver=0.1.1
+pkgver=1.1.2
 pkgrel=1
 pkgdesc="View media as ASCII art in kitty theme colours and convert it to PNG or MP4"
 arch=('x86_64')
@@ -12,25 +12,27 @@ checkdepends=('playerctl' 'systemd')
 optdepends=('hyprland: fullscreen control'
             'kitty: image display, ligature control and theme collection'
             'wl-clipboard: copy images to the Wayland clipboard')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0a1d4545504a3dd92a69e010b08f5216300aad7a6ee4d8c69bb1edff3d864420')
+# Pin the source commit so the release tag can include its archive checksum.
+_commit=50897d9454921531116413ea5aee86f851134186
+source=("$pkgname-$pkgver.tar.gz::$url/archive/$_commit.tar.gz")
+sha256sums=('cafbb9b4fb4dbeb2985808528e193bfb453f89671874a3563a1db2ef46bc960f')
 
 prepare() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgname-$_commit"
     cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
 }
 
 build() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgname-$_commit"
     CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --frozen --target-dir target
 }
 
 check() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgname-$_commit"
     cargo test --frozen --target-dir target
 }
 
 package() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgname-$_commit"
     install -Dm755 target/release/asciier "$pkgdir/usr/bin/asciier"
 }
