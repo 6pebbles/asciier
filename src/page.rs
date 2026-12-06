@@ -37,7 +37,7 @@ const SIZES: [(&str, u32); 4] = [
 /// Font px: the range of the Density row.
 const DENSITY: (f64, f64) = (4.0, 120.0);
 /// The crop editor's ratios, width to height: the first leaves the shape free, the second is the picture's own.
-const RATIOS: [(&str, f64); 12] = [
+const RATIOS: [(&str, f64); 13] = [
     ("free", 0.0),
     ("original", 0.0),
     ("1:1", 1.0),
@@ -48,6 +48,7 @@ const RATIOS: [(&str, f64); 12] = [
     ("2:3", 2.0 / 3.0),
     ("3:2", 3.0 / 2.0),
     ("9:16", 9.0 / 16.0),
+    ("16:10", 16.0 / 10.0),
     ("16:9", 16.0 / 9.0),
     ("21:9", 21.0 / 9.0),
 ];
@@ -2002,7 +2003,7 @@ echo '[{"width": 2560, "height": 1440, "focused": true}]'
             (LEFT, [5.0, 20.0, 50.0, 40.0], 0), (RIGHT, [15.0, 20.0, 50.0, 40.0], 0), (UP, [10.0, 15.0, 50.0, 40.0], 0), (DOWN, [10.0, 25.0, 50.0, 40.0], 0),
             (b"-", [11.25, 21.0, 47.5, 38.0], 0), (b"=", [8.68, 18.95, 52.63, 42.11], 0), (b"+", [8.68, 18.95, 52.63, 42.11], 0),
             (b"<", [11.25, 20.0, 47.5, 40.0], 0), (b">", [8.68, 20.0, 52.63, 40.0], 0), (b"{", [10.0, 21.0, 50.0, 38.0], 0), (b"}", [10.0, 18.95, 50.0, 42.11], 0),
-            (b"c", [25.0, 30.0, 50.0, 40.0], 0), (b"0", [0.0, 0.0, 100.0, 100.0], 1), (b"[", [10.0, 20.95, 50.0, 38.1], 11), (b"]", [15.0, 20.0, 40.0, 40.0], 1),
+            (b"c", [25.0, 30.0, 50.0, 40.0], 0), (b"0", [0.0, 0.0, 100.0, 100.0], 1), (b"[", [10.0, 20.95, 50.0, 38.1], 12), (b"]", [15.0, 20.0, 40.0, 40.0], 1),
             (b"x", [10.0, 20.0, 50.0, 40.0], 0), (b"\x1b[1;2C", [10.0, 20.0, 50.0, 40.0], 0),
         ];
         for (key, crop, ratio) in cases {
@@ -2029,6 +2030,7 @@ echo '[{"width": 2560, "height": 1440, "focused": true}]'
     #[test]
     fn the_ratios_in_turn() {
         // row R13; RenderPage.apply_ratio of bin/ascii-viewer:800 at tag python-final from the whole 1600 x 900 picture, run by python3: each the largest window of its shape inside the one before
+        // The reference run includes the 16:10 preset between 9:16 and 16:9.
         let mut stage = Stage::new();
         stage.on(Row::Crop).keys(&[ENTER]);
         #[rustfmt::skip]
@@ -2036,7 +2038,7 @@ echo '[{"width": 2560, "height": 1440, "focused": true}]'
             ("original", [0.0, 0.0, 100.0, 100.0]), ("1:1", [21.88, 0.0, 56.25, 100.0]), ("4:5", [27.5, 0.0, 45.0, 100.0]),
             ("5:4", [27.5, 18.0, 45.0, 64.0]), ("3:4", [36.5, 18.0, 27.0, 64.0]), ("4:3", [36.5, 32.0, 27.0, 36.0]),
             ("2:3", [43.25, 32.0, 13.5, 36.0]), ("3:2", [43.25, 42.0, 13.5, 16.0]), ("9:16", [47.47, 42.0, 5.06, 16.0]),
-            ("16:9", [47.47, 47.47, 5.06, 5.06]), ("21:9", [47.47, 48.07, 5.06, 3.86]), ("free", [47.47, 48.07, 5.06, 3.86]),
+            ("16:10", [47.47, 47.19, 5.06, 5.62]), ("16:9", [47.47, 47.47, 5.06, 5.06]), ("21:9", [47.47, 48.07, 5.06, 3.86]), ("free", [47.47, 48.07, 5.06, 3.86]),
             ("original", [48.07, 48.07, 3.86, 3.86]),
         ];
         for (name, crop) in turns {
@@ -2045,7 +2047,7 @@ echo '[{"width": 2560, "height": 1440, "focused": true}]'
         }
         // and back
         #[rustfmt::skip]
-        let back = [(0, [48.07, 48.07, 3.86, 3.86]), (11, [48.07, 48.53, 3.86, 2.94]), (10, [48.53, 48.53, 2.94, 2.94])];
+        let back = [(0, [48.07, 48.07, 3.86, 3.86]), (12, [48.07, 48.53, 3.86, 2.94]), (11, [48.53, 48.53, 2.94, 2.94]), (10, [48.68, 48.53, 2.65, 2.94])];
         for (ratio, crop) in back {
             stage.keys(&[b"["]);
             assert_eq!((stage.page.ratio, stage.crop()), (ratio, crop));
@@ -2065,7 +2067,7 @@ echo '[{"width": 2560, "height": 1440, "focused": true}]'
             // past the picture's borders
             (FULL, b"h", 30, [-150.0, 0.0, 100.0, 100.0]), ([0.0; 4], b"K", 30, [-150.0, -30.0, 100.0, 100.0]),
             // a shape at the floor: 2 % of the width against 2 % of the height
-            ([10.0, 5.0, 30.0, 90.0], b"]", 13, [24.25, 49.24, 2.0, 2.0]),
+            ([10.0, 5.0, 30.0, 90.0], b"]", 14, [24.25, 49.24, 2.0, 2.0]),
         ];
         for (start, key, times, crop) in cases {
             if start != [0.0; 4] {
@@ -2080,11 +2082,12 @@ echo '[{"width": 2560, "height": 1440, "focused": true}]'
     #[test]
     fn a_long_walk_of_crop_keys_ends_where_python_s_does() {
         // row R13; RenderPage.crop_key of bin/ascii-viewer:812 at tag python-final, run by python3: 400 keys drawn by random.Random(seed).choices; the crop after the 100th, the 250th and the last, the ratio then, and the FNV-1a 64 of every crop's repr on the way
+        // The reference run uses the extended ratio list from the_ratios_in_turn.
         type Walk = ((u32, u32), &'static str, [[f64; 4]; 3], usize, u64);
         #[rustfmt::skip]
         let walks: [Walk; 3] = [
             ((1600, 900), "l{>jJK=>lh{K>hK<k[}hh-[LkLhkKJkkkKjh{-=k]{lH<<[L{=j-}{J-hj>Lk-<+HKJ>JLJhh<]-LkJ]>-{kJ[-Kj-]h>{}<{J-Lh}-kJJHH-==Khkk-{>>{j{+lhh>jl=HhlJkj<KjKhLLkl}Jk-{hhl<l<+-k]>Jk=L-j=hj]}j{j[<Ljh}h{]-k}]<JLHk+Kkl=jJH}}hkH]>Hk+{[H}+K]k<lk}k>-{HHj}-[}l-lhh}>{H=>L-klj}-cKj>{h=ll}hk]Llkk<l}L]}jjKl=hh]j-Kjh}]]lk=]-+=j-jjlj]K==[LjHj{}jH---jhjh-hh=j>J}lJ>h[k>]{jlJcj}l}hj}>}{<+kKl<=jh]{--{KLHjh=L-hHllj{LL=khJJ=K+<kJKkL-",
-             [[-2.46, 10.76, 44.92, 32.51], [-1.63, 0.47, 3.2, 7.12], [46.89, 52.89, 2.22, 2.22]], 10, 0x9c0cec369cda0694),
+             [[-2.46, 10.76, 44.92, 32.51], [-1.63, 0.47, 3.2, 7.12], [46.89, 52.77, 2.22, 2.46]], 10, 0xd6597424dba3470f),
             ((1000, 667), "][hl{<=j==-lLL<][-KjhhKjL}J-khHlJ0+k}><}>>H]]l><KJJcJ{H}}K-c<JkH+k}j}j]<JJ=-jkJ[=h{<}k<h=jk}lJ{jk}L<hHk=l[h<hj{lk+Lh]lhH=<lHhK><}>}<Kk=jlK}l-LJl]j=Lh-lhhll=J][]kKj-=><jLJhhLl<klkkkJKj=k}]<KJ-hLJkl>HJc=j]Hh+lj{=hKLJk-hjH[h>k-LK<Lllh{=]+h=><JHK>jJK[>[{jkJjL+c-{lH0lLhl}]=ljk=+KJl-[>lJ<j}K<L]>-lKh-}kJKL<[<K]H<=>{k=L=]=hK<}={h[<=}}l{>k<-k>l=Kj-Kk]hhJ{=>J+HjJhh>k<>L+>}lkLKjh-]HJLK}j=K-}h{j=>=L{l=LJ{>=jk",
              [[25.08, 12.67, 39.83, 74.65], [33.78, 56.57, 2.44, 4.87], [39.3, 21.98, 33.4, 40.05]], 4, 0x828308d6a3e67227),
             ((333, 1000), "k-H-=hh{jk]K{K=l=}J<=h>-jh}K<}<cL>K[}llk]K=jJLH--}+[{]=k{]}-<k{-jh{]l>Llj>}h=h<H}]J0jh-hkL=lh}j]}LKJ=--=[JK<kj]J-hL-h==h=K+H<<hh+]jK-jHjH-jL>h-<jk>kkK+ljH{K{kH=}KklJk>{kj>=>Hlj>jHLLLclh[}]K[ck<{=JjHkh-j{h}+c}}-h<kj=JL[=Hj}K>HkJ{k>c>{h=}hjjJLK>hhllh]{lJjjH=-HkHl-<LhkH->L>=KHJ<L+KjJ+hLL}[H}>jKl{=}>=<-l-hl>hll}kh{l{+{[->h>J<l<[hH-{kkj=<LHLHLlJ]L<l+>+JK=}ll<cJK<kjk-jk+[j<L{-jkhKLkHj>l]K-K{{-K<{L<]Kkk<",

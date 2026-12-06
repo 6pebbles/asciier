@@ -46,7 +46,7 @@ asciier FILE
 asciier convert [options] INPUT
 ```
 
-Press `Space` to pause, `.` to step one frame and `r` to open Render. In **Crop**, use `[` and `]` to choose an aspect ratio, `-` and `+` to resize the window, and the arrow keys to move it. Press `Enter` to return. In **Theme**, move through the list to preview colours, press `Enter` to select one, then `s` to export the PNG.
+Press `Space` to pause, `.` to step one frame and `r` to open Render. In **Crop**, use `[` and `]` to choose an aspect ratio such as 16:10, `-` and `+` to resize the window, and the arrow keys to move it. Press `Enter` to return. In **Theme**, move through the list to preview colours, press `Enter` to select one, then `s` to export the PNG.
 
 Press `F1` for viewer controls or run `asciier convert --help` for converter options.
 
